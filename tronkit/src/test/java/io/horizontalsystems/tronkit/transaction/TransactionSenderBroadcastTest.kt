@@ -152,6 +152,62 @@ class TransactionSenderBroadcastTest {
         assertSame(error, broadcastFailure())
     }
 
+    // The node the transaction went through is gone. A node that only serves lookups has it
+    @Test
+    fun lookupOnlyNodeThatHasTheTransactionMakesItSuccess() = runBlocking {
+        val historyNode = FakeNode("history").apply { onChain = { true } }
+        val sender = TransactionSender(node, deliveryCheckTimeoutMs = 200, lookupOnlyNodes = listOf(historyNode))
+        node.onCall = { throw IOException("down") }
+
+        sender.broadcast(transaction, signature)
+
+        assertEquals(listOf("isTransactionOnChain"), historyNode.calls)
+    }
+
+    // Nothing is ever sent through a node that is there for lookups
+    @Test
+    fun lookupOnlyNodeIsNotBroadcastThrough() {
+        val historyNode = FakeNode("history")
+        val sender = TransactionSender(node, deliveryCheckTimeoutMs = 200, lookupOnlyNodes = listOf(historyNode))
+        node.onCall = { throw IOException("down") }
+
+        try {
+            runBlocking { sender.broadcast(transaction, signature) }
+            fail("expected the broadcast to fail")
+        } catch (expected: TransactionError.BroadcastUnconfirmed) {
+            assertEquals(listOf("isTransactionOnChain"), historyNode.calls)
+        }
+    }
+
+    // The block comes a few seconds after the broadcast: asked again, a node has it
+    @Test
+    fun unconfirmedTransactionIsFoundWhenAskedAgainLater() = runBlocking {
+        broadcastFailsWith(IOException("broadcast timeout"))
+        broadcastFailure()
+
+        assertEquals(false, sender.isOnChain(transaction.txID))
+        node.onChain = { true }
+        assertEquals(true, sender.isOnChain(transaction.txID))
+    }
+
+    // Kept for the caller that finds it on chain later and lists it as sent, and given once
+    @Test
+    fun unconfirmedTransactionIsKeptAndGivenOnce() {
+        broadcastFailsWith(IOException("broadcast timeout"))
+        broadcastFailure()
+
+        assertSame(transaction, sender.takeUnconfirmed(transaction.txID))
+        assertEquals(null, sender.takeUnconfirmed(transaction.txID))
+    }
+
+    @Test
+    fun refusedTransactionIsNotKept() {
+        broadcastFailsWith(nodeError("CONTRACT_VALIDATE_ERROR"))
+        broadcastFailure()
+
+        assertEquals(null, sender.takeUnconfirmed(transaction.txID))
+    }
+
     @Test
     fun gatewayErrorIsUnconfirmed() {
         broadcastFailsWith(HttpException(Response.error<Any>(504, "".toResponseBody(null))))

@@ -22,6 +22,7 @@ import io.horizontalsystems.tronkit.network.ConnectionManager
 import io.horizontalsystems.tronkit.network.CreatedTransaction
 import io.horizontalsystems.tronkit.network.FailoverNodeProvider
 import io.horizontalsystems.tronkit.network.IHistoryProvider
+import io.horizontalsystems.tronkit.network.INodeApiProvider
 import io.horizontalsystems.tronkit.network.Network
 import io.horizontalsystems.tronkit.network.TronGridProvider
 import io.horizontalsystems.tronkit.network.TronScanProvider
@@ -224,6 +225,22 @@ class TronKit(
         return txId
     }
 
+    /**
+     * Looks for a transaction that a send left as [TransactionError.BroadcastUnconfirmed].
+     * True when a node holds it in a block: it was sent, and the kit lists it from then on
+     * like any transaction it sent.
+     *
+     * Besides the nodes of the RPC source, the node that serves the transaction history is
+     * asked, so a source that has stopped answering does not leave the question open. A
+     * transaction takes a few seconds to get into a block, so false right after the send
+     * settles nothing: ask again.
+     */
+    suspend fun confirmSent(txId: String): Boolean {
+        val sent = transactionSender.isOnChain(txId)
+        if (sent) transactionSender.takeUnconfirmed(txId)?.let { transactionManager.handle(it) }
+        return sent
+    }
+
     fun statusInfo(): Map<String, Any> {
         val statusInfo = LinkedHashMap<String, Any>()
 
@@ -361,7 +378,12 @@ class TronKit(
                 gaslessAccount = gaslessAccount
             )
 
-            val transactionSender = TransactionSender(tronGridProvider)
+            // The history is served by a node too. It is asked whether it has a transaction
+            // whose broadcast went unanswered, unless the RPC source already goes to it.
+            val historyUrl = (transactionSource?.type as? TransactionSource.SourceType.TronGrid)?.url?.toString()
+            val historyNode = (historyProvider as? INodeApiProvider)
+                ?.takeIf { rpcSource.urls.none { url -> url.toString() == historyUrl } }
+            val transactionSender = TransactionSender(tronGridProvider, lookupOnlyNodes = listOfNotNull(historyNode))
             val feeProvider = FeeProvider(tronGridProvider, tronGridProvider, chainParameterManager)
             val allowanceManager = AllowanceManager(address, tronGridProvider)
 

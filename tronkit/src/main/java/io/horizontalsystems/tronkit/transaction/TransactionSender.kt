@@ -9,15 +9,22 @@ import io.horizontalsystems.tronkit.network.CreatedTransaction
 import io.horizontalsystems.tronkit.network.INodeApiProvider
 import io.horizontalsystems.tronkit.network.BroadcastUnansweredException
 import io.horizontalsystems.tronkit.network.NodeResponseError
+import io.horizontalsystems.tronkit.network.anyNodeHasTransaction
 import io.horizontalsystems.tronkit.network.saysTheNodeDidNotTakeIt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.tron.protos.Protocol.Transaction
+import java.util.concurrent.ConcurrentHashMap
 
 class TransactionSender(
     private val nodeApiProvider: INodeApiProvider,
     private val deliveryCheckTimeoutMs: Long = DELIVERY_CHECK_TIMEOUT_MS,
+    // Nodes a transaction is never sent through and that are still asked whether they have it
+    private val lookupOnlyNodes: List<INodeApiProvider> = emptyList(),
 ) {
+    // What a broadcast left open, by id, until a node is seen to have it
+    private val unconfirmed = ConcurrentHashMap<String, CreatedTransaction>()
+
     private fun isValidCreatedTransaction(createdTransaction: CreatedTransaction, contract: Contract): Boolean {
         val rawData = Transaction.raw.parseFrom(ByteString.fromHex(createdTransaction.raw_data_hex))
         val createdContractProto = if (rawData.contractCount == 1) rawData.getContract(0) else null
@@ -91,20 +98,27 @@ class TransactionSender(
             // have taken it, and may still pass it on: the caller is told so, with the id,
             // and must not build the transfer again.
             val unanswered = error is BroadcastUnansweredException || !saysTheNodeDidNotTakeIt(error)
-            throw if (unanswered) TransactionError.BroadcastUnconfirmed(createdTransaction.txID, answer) else error
+            if (!unanswered) throw error
+            unconfirmed[createdTransaction.txID] = createdTransaction
+            throw TransactionError.BroadcastUnconfirmed(createdTransaction.txID, answer)
         }
     }
 
-    private suspend fun isOnChain(txID: String): Boolean =
+    /**
+     * Whether a node holds the transaction in a block. The nodes it is sent through are asked
+     * and the lookup-only ones too; one that has it is enough. A transaction that is still
+     * waiting for a block is not found, so right after a broadcast this is worth asking again.
+     */
+    suspend fun isOnChain(txID: String): Boolean =
         withTimeoutOrNull(deliveryCheckTimeoutMs) {
-            try {
-                nodeApiProvider.isTransactionOnChain(txID)
-            } catch (error: CancellationException) {
-                throw error
-            } catch (error: Throwable) {
-                false
-            }
+            anyNodeHasTransaction(listOf(nodeApiProvider) + lookupOnlyNodes, txID)
         } ?: false
+
+    /**
+     * The transaction a broadcast left as [TransactionError.BroadcastUnconfirmed], given once:
+     * for the caller that has found it on chain and now lists it as sent.
+     */
+    fun takeUnconfirmed(txID: String): CreatedTransaction? = unconfirmed.remove(txID)
 
     companion object {
         // Long enough for a live node to answer, short enough not to hold up a real failure
