@@ -79,7 +79,11 @@ class TransactionManager(
             contractsRaw = gson.toJson(createdTransaction.raw_data.contract),
             confirmed = false
         )
-        storage.saveTransactions(listOf(transaction))
+        // Only if it is not listed yet. A send can turn out to be delivered some time after
+        // its broadcast, and the history sync may have brought the transaction by then: its
+        // confirmed record, with block, fee and result, must not go back to a pending one.
+        // The sync has moved past it and would not bring it again.
+        storage.saveTransactionsIfNotExists(listOf(transaction))
 
         process(false)
     }
