@@ -272,6 +272,16 @@ class TronKit(
         class NoFunctionSelector(val triggerSmartContract: TriggerSmartContract) : TransactionError()
         class NoParameter(val triggerSmartContract: TriggerSmartContract) : TransactionError()
         class NoFeeLimit(val triggerSmartContract: TriggerSmartContract) : TransactionError()
+
+        /**
+         * The transaction was handed to a node that gave no answer, and no node the kit could
+         * ask has it. It may be in the network, or still get there: sending again builds a
+         * second transaction and can pay twice. [txId] is the transaction's id, to look it up.
+         */
+        class BroadcastUnconfirmed(val txId: String, override val cause: Throwable?) : TransactionError() {
+            override val message: String
+                get() = "Broadcast of $txId was not confirmed: ${cause?.message}"
+        }
     }
 
     companion object {

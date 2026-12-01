@@ -7,7 +7,9 @@ import io.horizontalsystems.tronkit.models.TransferContract
 import io.horizontalsystems.tronkit.models.TriggerSmartContract
 import io.horizontalsystems.tronkit.network.CreatedTransaction
 import io.horizontalsystems.tronkit.network.INodeApiProvider
+import io.horizontalsystems.tronkit.network.BroadcastUnansweredException
 import io.horizontalsystems.tronkit.network.NodeResponseError
+import io.horizontalsystems.tronkit.network.saysTheNodeDidNotTakeIt
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.withTimeoutOrNull
 import org.tron.protos.Protocol.Transaction
@@ -60,7 +62,8 @@ class TransactionSender(
         }
     }
 
-    // Broadcasts and returns the txID on success; throws on failure.
+    // Broadcasts and returns the txID on success; throws on failure. A failure that leaves it
+    // open whether a node took the transaction is a TransactionError.BroadcastUnconfirmed.
     suspend fun broadcastTransaction(createdTransaction: CreatedTransaction, signer: Signer): String {
         val signature = signer.sign(createdTransaction)
         broadcast(createdTransaction, signature)
@@ -79,8 +82,16 @@ class TransactionSender(
             // minute has passed. Reporting that as a failure invites sending again, which
             // would be a second transaction. The id is the hash of the transaction's data, so
             // a node that knows it has this transaction.
-            val duplicate = error is NodeResponseError && error.isDuplicateTransaction
-            if (!duplicate && !isOnChain(createdTransaction.txID)) throw error
+            val answer = (error as? BroadcastUnansweredException)?.cause ?: error
+            val duplicate = answer is NodeResponseError && answer.isDuplicateTransaction
+            if (duplicate || isOnChain(createdTransaction.txID)) return
+
+            // No node the kit could ask has it. That is a failed send only when every node it
+            // was handed to answered that it did not take it. A node that gave no answer may
+            // have taken it, and may still pass it on: the caller is told so, with the id,
+            // and must not build the transfer again.
+            val unanswered = error is BroadcastUnansweredException || !saysTheNodeDidNotTakeIt(error)
+            throw if (unanswered) TransactionError.BroadcastUnconfirmed(createdTransaction.txID, answer) else error
         }
     }
 

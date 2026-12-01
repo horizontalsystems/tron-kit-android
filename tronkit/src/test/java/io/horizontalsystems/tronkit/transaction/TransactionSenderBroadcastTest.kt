@@ -1,5 +1,7 @@
 package io.horizontalsystems.tronkit.transaction
 
+import io.horizontalsystems.tronkit.TronKit.TransactionError
+import io.horizontalsystems.tronkit.network.BroadcastUnansweredException
 import io.horizontalsystems.tronkit.network.FakeNode
 import io.horizontalsystems.tronkit.network.NodeResponseError
 import io.horizontalsystems.tronkit.network.createdTransaction
@@ -9,6 +11,9 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertSame
 import org.junit.Assert.fail
 import org.junit.Test
+import okhttp3.ResponseBody.Companion.toResponseBody
+import retrofit2.HttpException
+import retrofit2.Response
 import java.io.IOException
 
 // A broadcast that fails is only a failure if no node has the transaction. Reporting a
@@ -88,25 +93,69 @@ class TransactionSenderBroadcastTest {
         sender.broadcast(transaction, signature)
     }
 
+    // The node gave no answer and cannot be asked either: it may have taken the transaction
     @Test
-    fun unreachableNodesKeepTheBroadcastError() {
+    fun broadcastNoNodeAnsweredIsUnconfirmed() {
         val error = IOException("broadcast timeout")
         node.onCall = { method ->
             throw if (method == "broadcastTransaction") error else IOException("lookup timeout")
         }
 
-        assertSame(error, broadcastFailure())
+        val failure = broadcastFailure() as TransactionError.BroadcastUnconfirmed
+        assertEquals(transaction.txID, failure.txId)
+        assertSame(error, failure.cause)
     }
 
     @Test
-    fun lookupThatTakesTooLongKeepsTheBroadcastError() {
-        val error = IOException("broadcast timeout")
-        broadcastFailsWith(error)
+    fun unansweredBroadcastNoNodeHasYetIsUnconfirmed() {
+        broadcastFailsWith(IOException("broadcast timeout"))
+
+        assertEquals(transaction.txID, (broadcastFailure() as TransactionError.BroadcastUnconfirmed).txId)
+    }
+
+    @Test
+    fun lookupThatTakesTooLongLeavesAnUnansweredBroadcastUnconfirmed() {
+        broadcastFailsWith(IOException("broadcast timeout"))
         node.onChain = {
             delay(5_000)
             true
         }
 
+        assertEquals(transaction.txID, (broadcastFailure() as TransactionError.BroadcastUnconfirmed).txId)
+    }
+
+    // An earlier node gave no answer; what the next one refused it with does not settle it
+    @Test
+    fun refusalAfterAnUnansweredNodeIsUnconfirmed() {
+        val refusal = nodeError("TRANSACTION_EXPIRATION_ERROR")
+        broadcastFailsWith(BroadcastUnansweredException(refusal))
+
+        val failure = broadcastFailure() as TransactionError.BroadcastUnconfirmed
+        assertSame(refusal, failure.cause)
+    }
+
+    @Test
+    fun duplicateAfterAnUnansweredNodeIsSuccess() = runBlocking {
+        broadcastFailsWith(BroadcastUnansweredException(nodeError("DUP_TRANSACTION_ERROR")))
+
+        sender.broadcast(transaction, signature)
+
+        assertEquals(listOf("broadcastTransaction"), node.calls)
+    }
+
+    // The request never reached the node's pool: nothing was sent
+    @Test
+    fun httpRefusalKeepsTheError() {
+        val error = HttpException(Response.error<Any>(429, "".toResponseBody(null)))
+        broadcastFailsWith(error)
+
         assertSame(error, broadcastFailure())
+    }
+
+    @Test
+    fun gatewayErrorIsUnconfirmed() {
+        broadcastFailsWith(HttpException(Response.error<Any>(504, "".toResponseBody(null))))
+
+        assertEquals(transaction.txID, (broadcastFailure() as TransactionError.BroadcastUnconfirmed).txId)
     }
 }

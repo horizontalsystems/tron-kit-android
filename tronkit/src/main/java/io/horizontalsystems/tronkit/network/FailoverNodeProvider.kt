@@ -45,8 +45,28 @@ internal class FailoverNodeProvider<P>(
             it.triggerSmartContract(ownerAddress, contractAddress, functionSelector, parameter, callValue, feeLimit)
         }
 
-    override suspend fun broadcastTransaction(createdTransaction: CreatedTransaction, signature: ByteArray) =
-        failover.execute { it.broadcastTransaction(createdTransaction, signature) }
+    // The nodes are tried in turn. One that gave no answer may have taken the transaction, and
+    // what a later node says does not change that, so a broadcast that fails after such a node
+    // is marked: see BroadcastUnansweredException.
+    override suspend fun broadcastTransaction(createdTransaction: CreatedTransaction, signature: ByteArray) {
+        var unanswered = false
+        try {
+            failover.execute { provider ->
+                try {
+                    provider.broadcastTransaction(createdTransaction, signature)
+                } catch (error: CancellationException) {
+                    throw error
+                } catch (error: Throwable) {
+                    if (!saysTheNodeDidNotTakeIt(error)) unanswered = true
+                    throw error
+                }
+            }
+        } catch (error: CancellationException) {
+            throw error
+        } catch (error: Throwable) {
+            throw if (unanswered) BroadcastUnansweredException(error) else error
+        }
+    }
 
     // A node that does not have the transaction says nothing about the others: another node
     // may be the one that took it, and a node can be a few blocks behind. So every node is

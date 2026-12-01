@@ -58,6 +58,45 @@ class FailoverNodeProviderTest {
         assertTrue(second.calls.isEmpty())
     }
 
+    // A node that gave no answer may have taken the transaction, whatever the next one says
+
+    @Test
+    fun refusalAfterANodeThatGaveNoAnswerIsMarkedUnanswered() {
+        val refusal = NodeResponseError("broadcastTransaction error: TRANSACTION_EXPIRATION_ERROR - ", "TRANSACTION_EXPIRATION_ERROR")
+        first.onCall = { throw IOException("timeout") }
+        second.onCall = { throw refusal }
+
+        val error = failure { provider.broadcastTransaction(createdTransaction(), ByteArray(65)) }
+
+        assertSame(refusal, (error as BroadcastUnansweredException).cause)
+    }
+
+    @Test
+    fun broadcastNoNodeAnsweredIsMarkedUnanswered() {
+        first.onCall = { throw IOException("timeout") }
+        second.onCall = { throw IOException("connection reset") }
+
+        assertTrue(failure { provider.broadcastTransaction(createdTransaction(), ByteArray(65)) } is BroadcastUnansweredException)
+    }
+
+    @Test
+    fun broadcastEveryNodeRefusedIsNotMarked() {
+        val busy = NodeResponseError("broadcastTransaction error: SERVER_BUSY - ", "SERVER_BUSY")
+        first.onCall = { throw NodeResponseError("broadcastTransaction error: NO_CONNECTION - ", "NO_CONNECTION") }
+        second.onCall = { throw busy }
+
+        assertSame(busy, failure { provider.broadcastTransaction(createdTransaction(), ByteArray(65)) })
+    }
+
+    @Test
+    fun nodeThatTakesItAfterASilentOneIsSuccess() = runBlocking {
+        first.onCall = { throw IOException("timeout") }
+
+        provider.broadcastTransaction(createdTransaction(), ByteArray(65))
+
+        assertEquals(listOf("broadcastTransaction"), second.calls)
+    }
+
     @Test
     fun nodeReportingItsOwnStateFallsOver() = runBlocking {
         first.onCall = { throw NodeResponseError("broadcastTransaction error: SERVER_BUSY - ", "SERVER_BUSY") }
