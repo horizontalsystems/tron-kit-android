@@ -75,7 +75,7 @@ internal class FailoverNodeProvider<P>(
             rpcSource: RpcSource,
             readTimeoutMs: Long = NODE_READ_TIMEOUT_MS,
         ): FailoverNodeProvider<TronGridProvider> =
-            FailoverNodeProvider(rpcSource.endpoints.map { TronGridProvider(it.url, it.apiKeys, it.auth, readTimeoutMs) })
+            FailoverNodeProvider(rpcSource.endpoints.map { TronGridProvider(it.url, it.apiKeys, it.auth, readTimeoutMs, it.headers) })
 
         // Node calls are small and answer within a second or two. A node that accepts the
         // connection and then stays silent should cost this much, not a minute, before the

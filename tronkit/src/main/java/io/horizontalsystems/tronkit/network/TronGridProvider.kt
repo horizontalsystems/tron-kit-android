@@ -37,6 +37,7 @@ class TronGridProvider(
     apiKeys: List<String>,
     private val auth: String? = null,
     readTimeoutMs: Long = DEFAULT_READ_TIMEOUT_MS,
+    headers: Map<String, String> = emptyMap(),
 ) : IRpcApiProvider, INodeApiProvider, IHistoryProvider {
 
     private var currentRpcId = AtomicInteger(0)
@@ -83,6 +84,13 @@ class TronGridProvider(
             .addInterceptor(loggingInterceptor)
             .addInterceptor(apiKeyInterceptor)
             .apply {
+                if (headers.isNotEmpty()) {
+                    addInterceptor { chain ->
+                        val request = chain.request().newBuilder()
+                        headers.forEach { (name, value) -> request.header(name, value) }
+                        chain.proceed(request.build())
+                    }
+                }
                 auth?.let { credentials ->
                     val encoded = Base64.getEncoder().encodeToString(credentials.toByteArray())
                     addInterceptor { chain ->

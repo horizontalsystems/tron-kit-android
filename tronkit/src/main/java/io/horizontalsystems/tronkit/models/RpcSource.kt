@@ -10,12 +10,24 @@ import java.net.URL
  */
 class RpcSource(val endpoints: List<Endpoint>) {
 
-    /** One node URL with the API keys and auth that belong to it. */
-    data class Endpoint(val url: URL, val apiKeys: List<String> = emptyList(), val auth: String? = null)
+    /**
+     * One node URL with the API keys, auth and request headers that belong to it.
+     * [headers] are sent as given with every request to [url].
+     */
+    data class Endpoint(
+        val url: URL,
+        val apiKeys: List<String> = emptyList(),
+        val auth: String? = null,
+        val headers: Map<String, String> = emptyMap(),
+    )
 
-    /** A single provider: every one of [urls] gets the same [apiKeys] and [auth]. */
-    constructor(urls: List<URL>, apiKeys: List<String> = emptyList(), auth: String? = null) :
-            this(urls.map { Endpoint(it, apiKeys, auth) })
+    /** A single provider: every one of [urls] gets the same [apiKeys], [auth] and [headers]. */
+    constructor(
+        urls: List<URL>,
+        apiKeys: List<String> = emptyList(),
+        auth: String? = null,
+        headers: Map<String, String> = emptyMap(),
+    ) : this(urls.map { Endpoint(it, apiKeys, auth, headers) })
 
     init {
         require(endpoints.isNotEmpty()) { "RpcSource requires at least one URL" }

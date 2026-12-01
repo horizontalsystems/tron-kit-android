@@ -13,18 +13,20 @@ import java.net.URL
 import java.util.Base64
 
 // The endpoints of one source belong to different providers, so a provider must only ever
-// receive its own API key and auth.
+// receive its own API key, auth and headers.
 class EndpointCredentialsTest {
 
     private class Server(private val alive: Boolean) {
         val apiKeys = mutableListOf<String?>()
         val authorizations = mutableListOf<String?>()
+        val customHeaders = mutableListOf<String?>()
 
         private val server = MockWebServer().apply {
             dispatcher = object : Dispatcher() {
                 override fun dispatch(request: RecordedRequest): MockResponse {
                     apiKeys.add(request.getHeader("TRON-PRO-API-KEY"))
                     authorizations.add(request.getHeader("Authorization"))
+                    customHeaders.add(request.getHeader("X-API-Key"))
                     return if (alive) {
                         MockResponse()
                             .setHeader("Content-Type", "application/json")
@@ -79,5 +81,30 @@ class EndpointCredentialsTest {
 
         assertEquals(listOf<String?>("shared-key"), down.apiKeys)
         assertEquals(listOf<String?>("shared-key"), up.apiKeys)
+    }
+
+    @Test
+    fun eachEndpointReceivesOnlyItsOwnHeaders() = runBlocking {
+        val source = RpcSource(
+            listOf(
+                RpcSource.Endpoint(down.url, headers = mapOf("X-API-Key" to "first-header")),
+                RpcSource.Endpoint(up.url),
+            )
+        )
+
+        FailoverNodeProvider.forSource(source).fetchChainParameters()
+
+        assertEquals(listOf<String?>("first-header"), down.customHeaders)
+        assertEquals(listOf<String?>(null), up.customHeaders)
+    }
+
+    @Test
+    fun singleProviderSourceSendsItsHeadersToEveryUrl() = runBlocking {
+        val source = RpcSource(listOf(down.url, up.url), headers = mapOf("X-API-Key" to "shared-header"))
+
+        FailoverNodeProvider.forSource(source).fetchChainParameters()
+
+        assertEquals(listOf<String?>("shared-header"), down.customHeaders)
+        assertEquals(listOf<String?>("shared-header"), up.customHeaders)
     }
 }
