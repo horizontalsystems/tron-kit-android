@@ -173,8 +173,7 @@ class TronKit(
     }
 
     suspend fun estimateFee(createdTransaction: CreatedTransaction): List<Fee> {
-        val contract = Contract.from(createdTransaction.raw_data.contract.firstOrNull())
-        return contract?.let { feeProvider.estimateFee(it) } ?: throw IllegalStateException("No contract!")
+        return feeProvider.estimateFee(createdTransaction)
     }
 
     suspend fun isAccountActive(address: Address): Boolean {

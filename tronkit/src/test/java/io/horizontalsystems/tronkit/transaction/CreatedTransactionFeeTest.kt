@@ -2,13 +2,18 @@ package io.horizontalsystems.tronkit.transaction
 
 import com.google.gson.Gson
 import com.google.gson.JsonParser
+import com.google.protobuf.ByteString
+import io.horizontalsystems.tronkit.hexStringToByteArray
 import io.horizontalsystems.tronkit.network.CreatedTransaction
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
 import org.junit.Test
+import org.tron.protos.Protocol.Transaction
 
 // A transaction built elsewhere may carry a memo. The memo must survive the trip through the
-// kit's model, since the node broadcasts what that model says.
+// kit's model, since the node broadcasts what that model says, and it must be paid for: it
+// makes the transaction longer and the network charges a fee for it.
 class CreatedTransactionFeeTest {
 
     private val memo = "=:r:thor1dheycdevq39qlkxs2a6wuuzyn4aqxhve4qxtxt:5944047459:uws:100"
@@ -47,6 +52,12 @@ class CreatedTransactionFeeTest {
     """.trimIndent()
 
     private val gson = Gson()
+    private val rawData = Transaction.raw.parseFrom(rawDataHex.hexStringToByteArray())
+    private val rawDataWithoutMemo = rawData.toBuilder().clearData().build()
+
+    private val bandwidth = Fee.Bandwidth(points = 268, price = 1000)
+    private val energy = Fee.Energy(required = 64_285, price = 100)
+
     @Test
     fun memoSurvivesTheModel() {
         val transaction = gson.fromJson(json, CreatedTransaction::class.java)
@@ -65,5 +76,52 @@ class CreatedTransactionFeeTest {
 
         val sent = JsonParser.parseString(gson.toJson(transaction.raw_data)).asJsonObject
         assertFalse(sent.has("data"))
+    }
+
+    @Test
+    fun memoIsReadFromTheSignedBytes() {
+        assertTrue(FeeProvider.hasMemo(rawData))
+        assertEquals(ByteString.copyFromUtf8(memo), rawData.data)
+        assertFalse(FeeProvider.hasMemo(rawDataWithoutMemo))
+    }
+
+    // 202 bytes of raw data, 3 to frame them, 67 for the signature, 64 for the result.
+    @Test
+    fun bandwidthIsThatOfTheSignedBytes() {
+        assertEquals(336, FeeProvider.bandwidthPoints(rawData))
+        // The memo and the two bytes that frame it.
+        assertEquals(336 - (memo.length + 2).toLong(), FeeProvider.bandwidthPoints(rawDataWithoutMemo))
+    }
+
+    @Test
+    fun memoAddsItsBytesAndItsFee() {
+        val fees = FeeProvider.feesOfCreatedTransaction(listOf(energy, bandwidth), rawData, memoFee = 1_000_000)
+
+        assertEquals(listOf(energy, Fee.Bandwidth(points = 336, price = 1000), Fee.Memo(1_000_000)), fees)
+        assertEquals(64_285 * 100L + 336_000 + 1_000_000, fees.sumOf { it.feeInSuns })
+    }
+
+    @Test
+    fun noMemoNoMemoFee() {
+        val fees = FeeProvider.feesOfCreatedTransaction(listOf(bandwidth), rawDataWithoutMemo, memoFee = 1_000_000)
+
+        assertEquals(listOf(Fee.Bandwidth(points = 268, price = 1000)), fees)
+    }
+
+    @Test
+    fun networkWithoutMemoFeeChargesNone() {
+        val fees = FeeProvider.feesOfCreatedTransaction(listOf(bandwidth), rawData, memoFee = 0)
+
+        assertEquals(listOf(Fee.Bandwidth(points = 336, price = 1000)), fees)
+    }
+
+    // An activation is charged as a whole: its bandwidth is not the transaction's size.
+    @Test
+    fun accountActivationKeepsItsBandwidth() {
+        val activation = listOf(Fee.Bandwidth(points = 100, price = 1000), Fee.AccountActivation(1_000_000))
+
+        val fees = FeeProvider.feesOfCreatedTransaction(activation, rawData, memoFee = 1_000_000)
+
+        assertEquals(activation + Fee.Memo(1_000_000), fees)
     }
 }

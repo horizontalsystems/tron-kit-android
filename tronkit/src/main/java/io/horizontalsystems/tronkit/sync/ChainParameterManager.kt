@@ -27,6 +27,9 @@ class ChainParameterManager(
     val createNewAccountFeeInSystemContract: Long // account activation fee in TRX/TRC10 transfer
         get() = chainParameters["getCreateNewAccountFeeInSystemContract"] ?: 1_000_000
 
+    val memoFee: Long // charged for a transaction that carries a memo
+        get() = chainParameters["getMemoFee"] ?: 1_000_000
+
     suspend fun sync() {
         syncState = try {
             nodeApiProvider.fetchChainParameters().let { parameters ->
