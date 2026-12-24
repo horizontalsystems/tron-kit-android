@@ -472,7 +472,11 @@ data class RawData(
     val ref_block_hash: String,
     val expiration: Long,
     val timestamp: Long,
-    val fee_limit: Long?
+    val fee_limit: Long?,
+    // The memo, as hex. The node builds the transaction it broadcasts from this object, not
+    // from raw_data_hex, so a field missing here is missing from that transaction, whose
+    // signature then no longer matches.
+    val data: String? = null
 )
 
 data class ContractRaw(
