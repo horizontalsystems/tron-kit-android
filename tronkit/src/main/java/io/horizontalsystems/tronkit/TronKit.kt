@@ -32,6 +32,7 @@ import io.horizontalsystems.tronkit.sync.Syncer
 import io.horizontalsystems.tronkit.sync.TransactionSyncer
 import io.horizontalsystems.tronkit.transaction.Fee
 import io.horizontalsystems.tronkit.transaction.FeeProvider
+import io.horizontalsystems.tronkit.transaction.ISigner
 import io.horizontalsystems.tronkit.transaction.Signer
 import io.horizontalsystems.tronkit.transaction.TransactionManager
 import io.horizontalsystems.tronkit.transaction.TransactionSender
@@ -213,12 +214,18 @@ class TronKit(
         return allowanceManager.approveTrc20TriggerSmartContract(contract, spender, amount)
     }
 
-    suspend fun send(contract: Contract, signer: Signer, feeLimit: Long? = null): String {
+    /**
+     * Only the hash of the transaction goes to [signer]. Nothing is broadcast when it throws
+     * (its error is thrown as it is) or returns anything but a signature of that hash by its
+     * public key ([SignError]).
+     */
+    suspend fun send(contract: Contract, signer: ISigner, feeLimit: Long? = null): String {
         val createdTransaction = transactionSender.createTransaction(contract, feeLimit)
         return send(createdTransaction, signer)
     }
 
-    suspend fun send(createdTransaction: CreatedTransaction, signer: Signer): String {
+    /** Signs and broadcasts as [send] of a contract does. */
+    suspend fun send(createdTransaction: CreatedTransaction, signer: ISigner): String {
         val txId = transactionSender.broadcastTransaction(createdTransaction, signer)
         transactionManager.handle(createdTransaction)
         return txId
@@ -298,6 +305,18 @@ class TronKit(
             override val message: String
                 get() = "Broadcast of $txId was not confirmed: ${cause?.message}"
         }
+    }
+
+    /** Why the result of an [ISigner] was refused. Nothing was broadcast */
+    sealed class SignError : Throwable() {
+        /** The signer's public key is not a point on secp256k1 in compressed or uncompressed form */
+        class InvalidPublicKey : SignError()
+
+        /** The signature is not 65 bytes */
+        class InvalidSignatureLength : SignError()
+
+        /** The signature has an unknown recovery id, or is not a signature of the hash by the signer's public key */
+        class InvalidSignature : SignError()
     }
 
     companion object {

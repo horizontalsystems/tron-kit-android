@@ -1,7 +1,9 @@
 package io.horizontalsystems.tronkit.transaction
 
 import com.google.protobuf.ByteString
+import io.horizontalsystems.tronkit.TronKit.SignError
 import io.horizontalsystems.tronkit.TronKit.TransactionError
+import io.horizontalsystems.tronkit.crypto.Utils
 import io.horizontalsystems.tronkit.models.Contract
 import io.horizontalsystems.tronkit.models.TransferContract
 import io.horizontalsystems.tronkit.models.TriggerSmartContract
@@ -12,6 +14,8 @@ import io.horizontalsystems.tronkit.network.NodeResponseError
 import io.horizontalsystems.tronkit.network.anyNodeHasTransaction
 import io.horizontalsystems.tronkit.network.saysTheNodeDidNotTakeIt
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withTimeoutOrNull
 import org.tron.protos.Protocol.Transaction
 import java.util.concurrent.ConcurrentHashMap
@@ -71,8 +75,10 @@ class TransactionSender(
 
     // Broadcasts and returns the txID on success; throws on failure. A failure that leaves it
     // open whether a node took the transaction is a TransactionError.BroadcastUnconfirmed.
-    suspend fun broadcastTransaction(createdTransaction: CreatedTransaction, signer: Signer): String {
-        val signature = signer.sign(createdTransaction)
+    // Only the hash of the transaction goes to the signer, and nothing is broadcast when it
+    // throws or returns anything but a signature of that hash by its public key.
+    suspend fun broadcastTransaction(createdTransaction: CreatedTransaction, signer: ISigner): String {
+        val signature = signature(Signer.hashToSign(createdTransaction), signer)
         broadcast(createdTransaction, signature)
         return createdTransaction.txID
     }
@@ -121,6 +127,32 @@ class TransactionSender(
     fun takeUnconfirmed(txID: String): CreatedTransaction? = unconfirmed.remove(txID)
 
     companion object {
+        private const val SIGNATURE_SIZE = 65
+
+        /**
+         * The signer is not trusted to return what was asked for: a signature of another key
+         * or another hash is a [SignError]. A signer's own error, a cancellation included, is
+         * thrown as it is.
+         */
+        internal suspend fun signature(hash: ByteArray, signer: ISigner): ByteArray {
+            val publicKey = PublicKey(signer.publicKey).compressed
+            // Copies, so that what is checked is what was asked for and what is sent
+            val signature = signer.sign(hash.copyOf()).copyOf()
+
+            // The signer may have returned after a cancellation without noticing it
+            currentCoroutineContext().ensureActive()
+
+            if (signature.size != SIGNATURE_SIZE) throw SignError.InvalidSignatureLength()
+
+            val recoveryId = signature[SIGNATURE_SIZE - 1].toInt()
+            if (recoveryId != 0 && recoveryId != 1) throw SignError.InvalidSignature()
+            if (!Utils.ellipticPublicKey(signature, hash, compressed = true).contentEquals(publicKey)) {
+                throw SignError.InvalidSignature()
+            }
+
+            return signature
+        }
+
         // Long enough for a live node to answer, short enough not to hold up a real failure
         private const val DELIVERY_CHECK_TIMEOUT_MS = 5_000L
     }

@@ -68,6 +68,30 @@ object Utils {
         return rsigPad + ssigPad + byteArrayOf(recId.toByte())
     }
 
+    /**
+     * The public key that made [signature] (`r`, `s`, recovery id: 65 bytes) over [hash], or
+     * null when it is no signature: `r` or `s` outside the curve's order, or no such key.
+     */
+    fun ellipticPublicKey(signature: ByteArray, hash: ByteArray, compressed: Boolean): ByteArray? {
+        if (signature.size != 65) return null
+
+        val recId = signature[64].toInt()
+        if (recId !in 0..3) return null
+
+        val r = BigInteger(1, signature.copyOfRange(0, 32))
+        val s = BigInteger(1, signature.copyOfRange(32, 64))
+        if (r.signum() == 0 || s.signum() == 0 || r >= CURVE.n || s >= CURVE.n) return null
+
+        val uncompressed = try {
+            recoverPubBytesFromSignature(recId, r, s, hash)
+        } catch (error: IllegalArgumentException) {
+            // No point of the curve has r as its x
+            null
+        } ?: return null
+
+        return if (compressed) CURVE.curve.decodePoint(uncompressed).getEncoded(true) else uncompressed
+    }
+
     private fun recoverPubBytesFromSignature(recId: Int, r: BigInteger, s: BigInteger, messageHash: ByteArray?): ByteArray? {
         val n = CURVE.n
         val i = BigInteger.valueOf(recId.toLong() / 2)
